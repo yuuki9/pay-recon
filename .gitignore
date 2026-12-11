@@ -35,3 +35,5 @@ Thumbs.db
 infra/grafana/data/
 infra/prometheus/data/
 k6/results/
+# 부하·정합성 하네스 결과 (scripts/spike-run.sh)
+loadtest-results/
