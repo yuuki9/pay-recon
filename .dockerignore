@@ -1,0 +1,11 @@
+# Docker 빌드 컨텍스트에서 제외한다. 이미지 빌드가 로컬 빌드 산출물·비밀값을 싣지 않게 한다.
+.git
+.gradle
+build
+**/build
+out
+.idea
+*.iml
+.env
+*.log
+k6/results

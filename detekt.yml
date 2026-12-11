@@ -1,0 +1,67 @@
+build:
+  maxIssues: 0
+  excludeCorrectable: false
+
+config:
+  validation: true
+  warningsAsErrors: false
+
+complexity:
+  LongMethod:
+    active: true
+    threshold: 60
+  LongParameterList:
+    active: true
+    functionThreshold: 8
+    # JPA 엔티티 생성자는 컬럼(또는 불변 필드) 수만큼 파라미터를 갖는다. 가장 큰 엔티티가 12개라 13으로 둔다.
+    constructorThreshold: 13
+  CyclomaticComplexMethod:
+    active: true
+    threshold: 15
+  TooManyFunctions:
+    active: true
+    thresholdInClasses: 20
+  NestedBlockDepth:
+    active: true
+    threshold: 4
+
+style:
+  # 금액·배치 크기 같은 상수가 도메인 규칙을 드러내는 경우가 많아 끈다.
+  MagicNumber:
+    active: false
+  # jakarta.persistence.*, org.springframework.http.* 같은 표준 와일드카드 임포트를 허용한다.
+  WildcardImport:
+    active: false
+  MaxLineLength:
+    active: true
+    maxLineLength: 140
+  ReturnCount:
+    active: true
+    max: 4
+  # entity 프로퍼티를 var로 두는 것은 JPA 매핑을 위한 선택이다.
+  VarCouldBeVal:
+    active: false
+  UnusedPrivateMember:
+    active: true
+  DataClassContainsFunctions:
+    active: false
+
+naming:
+  FunctionNaming:
+    active: true
+    # 한글 백틱 테스트 이름을 허용한다.
+    excludes: ['**/test/**', '**/src/test/**']
+  MatchingDeclarationName:
+    active: false
+
+exceptions:
+  TooGenericExceptionCaught:
+    active: false
+  SwallowedException:
+    active: false
+  ThrowingExceptionsWithoutMessageOrCause:
+    active: false
+
+performance:
+  SpreadOperator:
+    active: false
