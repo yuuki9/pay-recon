@@ -3,11 +3,13 @@ package com.payrecon.settlement.infrastructure.persistence
 import com.payrecon.settlement.domain.LedgerEntry
 import com.payrecon.settlement.domain.LedgerEntryType
 import org.assertj.core.api.Assertions.assertThat
-import org.junit.jupiter.api.Disabled
+import org.assertj.core.api.Assertions.catchThrowable
 import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.dao.DataIntegrityViolationException
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
 import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.junit.jupiter.Container
 import org.testcontainers.junit.jupiter.Testcontainers
@@ -16,15 +18,16 @@ import java.time.LocalDate
 import java.util.UUID
 
 /**
- * 통합 테스트. **이 작업 환경에는 도커가 없어 실행하지 않았다**(@Disabled).
- * 도커가 있는 곳에서 주석을 풀고 돌리면, 서비스 코드가 아니라 DB 제약이 중복을 막는지 확인할 수 있다.
+ * 통합 테스트. **도커가 없는 환경에서는 클래스 전체가 skip**되고(@Testcontainers(disabledWithoutDocker = true)),
+ * 도커가 있는 CI에서는 실제 Postgres에서 실행된다. skip과 실행을 섞지 않으려고 @Disabled는 쓰지 않는다.
  *
- * 확인하려는 것: 같은 (source_event_id, entry_type) 원장 행을 두 번 넣으면
- * DataIntegrityViolationException이 나는가. 이게 성립해야 멱등 처리가 뚫려도 돈이 두 번 잡히지 않는다.
+ * 이 테스트가 함께 확인하는 것:
+ * - Flyway 마이그레이션과 `ddl-auto: validate`가 실제 Postgres 16에서 통과하는지(컨텍스트 기동 자체로 증명)
+ * - 같은 (source_event_id, entry_type) 원장 행을 두 번 넣으면 DB 유니크 제약이 막는지.
+ *   이게 성립해야 서비스 코드의 멱등 처리가 뚫려도 돈이 두 번 잡히지 않는다.
  */
-@Disabled("환경에 도커 없음 — Docker가 있는 로컬/CI에서만 실행한다.")
-@SpringBootTest
-@Testcontainers
+@SpringBootTest(properties = ["spring.kafka.listener.auto-startup=false"])
+@Testcontainers(disabledWithoutDocker = true)
 class LedgerEntryConstraintIntegrationTest {
     companion object {
         @Container
@@ -32,7 +35,16 @@ class LedgerEntryConstraintIntegrationTest {
         val postgres: PostgreSQLContainer<*> = PostgreSQLContainer("postgres:16-alpine")
             .withDatabaseName("payrecon")
             .withUsername("payrecon")
-            .withPassword("payrecon")
+            // 테스트 전용 임시 비밀번호. 운영 자격증명이 아니다.
+            .withPassword("payrecon-it-only")
+
+        @JvmStatic
+        @DynamicPropertySource
+        fun registerProperties(registry: DynamicPropertyRegistry) {
+            registry.add("spring.datasource.url") { postgres.jdbcUrl }
+            registry.add("spring.datasource.username") { postgres.username }
+            registry.add("spring.datasource.password") { postgres.password }
+        }
     }
 
     @Autowired
@@ -66,12 +78,11 @@ class LedgerEntryConstraintIntegrationTest {
             createdAt = entry.createdAt,
         )
 
-        try {
-            ledger.saveAll(listOf(duplicate))
-        } catch (ex: DataIntegrityViolationException) {
-            assertThat(ex.message).contains("uk_ledger_entry_source")
-            return
-        }
-        throw AssertionError("유니크 제약이 중복 원장 행을 막지 못했다.")
+        val thrown = catchThrowable { ledger.saveAll(listOf(duplicate)) }
+
+        assertThat(thrown).isInstanceOf(DataIntegrityViolationException::class.java)
+        assertThat(thrown!!.message).contains("uk_ledger_entry_source")
+        // 진 쪽 트랜잭션은 통째로 롤백된다. 반쯤 반영된 행이 남지 않는다.
+        assertThat(ledger.findBySettlementDate(entry.settlementDate)).hasSize(1)
     }
 }
