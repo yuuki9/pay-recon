@@ -27,6 +27,10 @@ class InMemoryOrderRepository : OrderRepository {
 
 class InMemoryOutboxRepository : OutboxRepository {
     val saved = mutableListOf<OutboxEvent>()
+
+    /** 일괄 갱신 호출 기록. "성공분을 한 번의 UPDATE 로 바꿨는지"를 검증하는 데 쓴다. */
+    val publishedBatches = mutableListOf<List<Long>>()
+
     private var sequence = 0L
 
     override fun save(event: OutboxEvent): OutboxEvent {
@@ -41,6 +45,13 @@ class InMemoryOutboxRepository : OutboxRepository {
         return event
     }
 
+    override fun saveAll(events: List<OutboxEvent>): List<OutboxEvent> = events.map { save(it) }
+
+    override fun markPublished(ids: List<Long>, publishedAt: Instant) {
+        publishedBatches += ids.toList()
+        saved.filter { it.id in ids }.forEach { it.markPublished(publishedAt) }
+    }
+
     override fun findPending(limit: Int): List<OutboxEvent> =
         saved.filter { it.status == OutboxStatus.PENDING }
             .sortedBy { it.id }
@@ -49,9 +60,15 @@ class InMemoryOutboxRepository : OutboxRepository {
 
 class RecordingEventPublisher : EventPublisher {
     val published = mutableListOf<PublishedMessage>()
+
+    /** 모든 건을 실패시킨다(브로커 전면 장애). */
     var failure: Exception? = null
 
+    /** 특정 파티션 키만 실패시킨다(부분 실패). */
+    val keyFailures = mutableMapOf<String, Exception>()
+
     override fun publish(topic: String, key: String, payload: String) {
+        keyFailures[key]?.let { throw it }
         failure?.let { throw it }
         published += PublishedMessage(topic, key, payload)
     }

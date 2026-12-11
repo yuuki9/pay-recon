@@ -279,8 +279,8 @@ sequenceDiagram
 
 | 파라미터 | 기본값 | 위치 | 의미 |
 | --- | --- | --- | --- |
-| 아웃박스 폴링 주기 | 1,000ms | `payrecon.outbox.poll-interval-ms` | 짧을수록 지연↓, DB 조회↑ |
-| 아웃박스 배치 크기 | 100 | `payrecon.outbox.batch-size` | 한 번에 발행할 최대 건수 |
+| 아웃박스 폴링 주기 | 200ms | `payrecon.outbox.poll-interval-ms` | 짧을수록 지연↓, DB 조회↑ |
+| 아웃박스 배치 크기 | 500 | `payrecon.outbox.batch-size` | 한 번에 읽어 비동기로 발행할 최대 건수. [예상] 상한 2,000~2,500건/초(load-test 4-2절) |
 | 발행 재시도 한도 | 5 | `payrecon.outbox.max-attempts` | 넘으면 `DEAD` |
 | 수수료율 | 0.033 | `payrecon.settlement.fee-rate` | 원 단위 HALF_UP |
 | 대사 시각 | 매일 00:10 KST | `payrecon.recon.cron` | 전날자 대사 |

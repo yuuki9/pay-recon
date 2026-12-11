@@ -37,8 +37,14 @@ spring:
 payrecon:
   outbox:
     topic: order.placed.v1
-    poll-interval-ms: 1000
-    batch-size: 100
+    # 폴링 주기(ms). 배치 발행이 끝난 뒤 이 시간만큼 쉬고 다음 배치를 읽는다(fixedDelay).
+    # 1000 → 200: 주문 커밋 → Kafka 도달 지연을 줄이고, 초당 폴링 횟수를 1 → 5회로 늘린다.
+    poll-interval-ms: 200
+    # 한 번에 읽어 발행할 최대 건수. 100 → 500: 건수와 무관한 고정 비용(조회·UPDATE 1회)을
+    # 배치에 나눠 담아 상한을 건수에 비례해 올린다. [예상] 상한 = 500 ÷ (0.2s + 배치 처리 시간)
+    # ≈ 2,000건/초(배치 처리 50ms), 최대 2,500건/초. 예전 구조는 [예상] 100건/초였다.
+    # 근거와 측정 계획: docs/load-test.md 4-2절
+    batch-size: 500
     max-attempts: 5
 
 management:
