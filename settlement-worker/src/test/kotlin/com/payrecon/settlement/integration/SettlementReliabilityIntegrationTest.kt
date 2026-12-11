@@ -28,6 +28,7 @@ import org.junit.jupiter.api.MethodOrderer
 import org.junit.jupiter.api.Order
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestMethodOrder
+import org.junit.jupiter.api.Timeout
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.beans.factory.annotation.Value
 import org.springframework.boot.test.context.SpringBootTest
@@ -57,13 +58,14 @@ import java.util.concurrent.TimeUnit
  * D2(이벤트 유실)·D3(재시도) 수정의 실행 증거. 실제 Postgres와 실제 Kafka 브로커에서 돈다.
  *
  * 확인하는 것:
- * 1. 같은 셀러·일자 정산 행에 두 이벤트가 동시에 도착해 `uk_settlement_seller_date` 위반이 나도,
- *    이벤트가 유실되지 않고 재시도로 둘 다 반영된다(processed_event = 주문 수).
- * 2. 재시도를 소진한 레코드는 DLT로 발행되고, **DLT 발행이 끝나기 전에는 원본 offset이 커밋되지 않는다.**
+ * 1. 정산 유니크 제약(`uk_settlement_seller_date`) 위반이 나도 이벤트가 유실되지 않고 재시도로 반영된다
+ *    (processed_event = 주문 수, 정산 집계·원장도 함께).
+ * 2. 재시도를 소진한 레코드는 DLT로 가고, **DLT 발행이 성공하기 전에는 원본 offset이 커밋되지 않는다.**
  * 3. DLT 재처리로 원본 토픽에 다시 보내면 정상 처리되고 멱등키가 채워진다.
  * 4. 재처리된 이벤트가 또 실패하면 quarantine으로 가고 루프가 끝난다.
  *
- * 테스트는 순서에 의존한다(각 단계가 DLT 상태를 이어받는다). 상태를 섞지 않기 위해 고정 순서로 돌린다.
+ * 테스트 순서에 의존한다(DLT에 쌓인 레코드를 이어받아 재처리한다). 각 테스트는 @Timeout으로 상한을 두어,
+ * 실패가 빌드를 붙잡고 늘어지지 않게 한다.
  */
 @SpringBootTest(
     properties = [
@@ -122,69 +124,66 @@ class SettlementReliabilityIntegrationTest {
     private lateinit var bootstrapServers: String
 
     @AfterEach
-    fun releaseGate() {
-        // 실패한 테스트가 게이트를 닫아 둔 채 끝나도 소비 스레드가 영원히 멈추지 않게 한다.
-        gate.release()
+    fun openGate() {
+        // 실패한 테스트가 게이트를 닫아 둔 채 끝나도 다음 테스트의 DLT 발행이 막히지 않게 한다.
+        gate.open()
     }
 
     @Test
+    @Timeout(TEST_TIMEOUT_SECONDS)
     @Order(1)
     fun `정산 유니크 위반이 나도 이벤트를 잃지 않고 재시도로 모두 반영한다`() {
         val sellerId = 9101L
-        val placedAt = "2026-12-01T05:00:00Z"
-        val first = order(sellerId, "ORD-CONTENTION-1", placedAt)
-        val second = order(sellerId, "ORD-CONTENTION-2", placedAt)
-
-        // 두 이벤트가 각자 다른 파티션(다른 소비 스레드)에서 같은 (셀러, 일자) 행을 동시에 만들도록 강제한다.
-        faults.armBarrier(uses = 2)
+        val first = order(sellerId, "ORD-CONTENTION-1", "2026-12-01T05:00:00Z")
         publish(first, partition = 0)
-        publish(second, partition = 1)
+        awaitMarked(first)
 
-        await().atMost(AWAIT_TIMEOUT).pollInterval(POLL_INTERVAL).untilAsserted {
-            val marked = processedEvents.findAll().filter { it.eventId == first.eventId || it.eventId == second.eventId }
-            assertThat(marked).hasSize(2)
-        }
+        // 이미 커밋된 정산 행이 있는데도 find가 "행 없음"을 돌려주게 만든다.
+        // 서비스는 새 행을 insert하려 하고, uk_settlement_seller_date와 부딪힌다(D2 재현).
+        faults.hideSettlement(sellerId, times = 1)
+        val second = order(sellerId, "ORD-CONTENTION-2", "2026-12-01T05:00:00Z")
+        publish(second, partition = 1)
+        awaitMarked(second)
 
         // 유니크 위반은 실제로 났고(경합 카운터), 진 쪽은 롤백 후 재시도로 반영됐다. 이벤트는 1건도 잃지 않았다.
-        assertThat(contentionFailures()).isGreaterThanOrEqualTo(1.0)
+        assertThat(contentionFailures()).describedAs("경합 분류 카운터").isGreaterThanOrEqualTo(1.0)
         val settlement = settlements.findBySellerIdAndSettlementDateAndCurrency(sellerId, SETTLEMENT_DATE_1, CURRENCY)
         assertThat(settlement).isNotNull()
         assertThat(settlement!!.orderCount).isEqualTo(2)
         assertThat(settlement.grossAmount).isEqualTo(39_600L)
-        val ledger = ledgerEntries.findBySettlementDate(SETTLEMENT_DATE_1).filter { it.sellerId == sellerId }
-        assertThat(ledger).hasSize(4)
+        assertThat(ledgerEntries.findBySettlementDate(SETTLEMENT_DATE_1).filter { it.sellerId == sellerId }).hasSize(4)
     }
 
     @Test
+    @Timeout(TEST_TIMEOUT_SECONDS)
     @Order(2)
     fun `재시도를 소진한 이벤트는 DLT로 가고 원본 offset은 DLT 발행 뒤에만 커밋된다`() {
         val payload = "{\"eventId\":"
 
-        gate.block()
-        val failedRecord = try {
-            val sent = sendRaw(payload, "ORD-POISON-1", partition = 2)
-            assertThat(gate.awaitEntered()).isTrue()
+        // DLT 발행을 실패시켜 둔다. 복구가 실패하는 동안 컨테이너는 offset을 커밋하지 않아야 한다.
+        gate.failUntilOpened()
+        val sent = sendRaw(payload, "ORD-POISON-1", partition = 2)
+        assertThat(gate.awaitAttempt(DLT_ATTEMPT_WAIT_MILLIS))
+            .describedAs("DLT 발행 시도가 있어야 한다")
+            .isTrue()
 
-            // 발행이 아직 끝나지 않았으므로 DLT에는 없고, 원본 offset도 커밋되지 않았다.
-            assertThat(readTopic(DLT_TOPIC)).isEmpty()
-            assertThat(committedOffset(OrderPlaced.TOPIC, 2)).isLessThanOrEqualTo(sent.offset())
-            sent
-        } finally {
-            gate.release()
-        }
+        assertThat(readTopic(DLT_TOPIC)).describedAs("발행 실패 중에는 DLT가 비어 있어야 한다").isEmpty()
+        assertThat(committedOffset(OrderPlaced.TOPIC, 2))
+            .describedAs("DLT 발행 전에는 원본 offset이 커밋되지 않아야 한다")
+            .isLessThanOrEqualTo(sent.offset())
 
+        gate.open()
         await().atMost(AWAIT_TIMEOUT).pollInterval(POLL_INTERVAL).untilAsserted {
             assertThat(readTopic(DLT_TOPIC).map { it.value() }).contains(payload)
         }
-        // DLT 발행이 끝난 뒤에야 원본 offset이 넘어간다.
         await().atMost(AWAIT_TIMEOUT).pollInterval(POLL_INTERVAL).untilAsserted {
-            assertThat(committedOffset(OrderPlaced.TOPIC, 2)).isGreaterThanOrEqualTo(failedRecord.offset() + 1)
+            assertThat(committedOffset(OrderPlaced.TOPIC, 2)).isGreaterThanOrEqualTo(sent.offset() + 1)
         }
 
         val dltRecord = readTopic(DLT_TOPIC).single { it.value() == payload }
         assertThat(header(dltRecord, "kafka_dlt-original-topic")).isEqualTo(OrderPlaced.TOPIC)
         assertThat(intHeader(dltRecord, "kafka_dlt-original-partition")).isEqualTo(2)
-        assertThat(longHeader(dltRecord, "kafka_dlt-original-offset")).isEqualTo(failedRecord.offset())
+        assertThat(longHeader(dltRecord, "kafka_dlt-original-offset")).isEqualTo(sent.offset())
         assertThat(header(dltRecord, "kafka_dlt-original-consumer-group")).isEqualTo(SettlementService.CONSUMER_GROUP)
         assertThat(header(dltRecord, "kafka_dlt-exception-message").orEmpty()).contains("역직렬화 실패")
         assertThat(header(dltRecord, DltHeaders.FAILURE_CLASSIFICATION)).isEqualTo("PERMANENT")
@@ -193,6 +192,7 @@ class SettlementReliabilityIntegrationTest {
     }
 
     @Test
+    @Timeout(TEST_TIMEOUT_SECONDS)
     @Order(3)
     fun `DLT 재처리로 원본 토픽에 다시 보내면 정상 처리되고 멱등키가 채워진다`() {
         val sellerId = 9201L
@@ -210,6 +210,7 @@ class SettlementReliabilityIntegrationTest {
         val report = replayService.replay(50)
         assertThat(report.failed).describedAs("재발행 실패 목록: " + report.failures).isZero()
         assertThat(report.replayed).isGreaterThanOrEqualTo(1)
+
         await().atMost(AWAIT_TIMEOUT).pollInterval(POLL_INTERVAL).untilAsserted {
             assertThat(processedEvents.findAll().map { it.eventId }).contains(event.eventId)
         }
@@ -220,6 +221,7 @@ class SettlementReliabilityIntegrationTest {
     }
 
     @Test
+    @Timeout(TEST_TIMEOUT_SECONDS)
     @Order(4)
     fun `재처리된 이벤트가 또 실패하면 quarantine으로 보내고 루프를 끝낸다`() {
         val payload = "{\"orderNo\":\"ORD-QUARANTINE-1\"}"
@@ -245,6 +247,12 @@ class SettlementReliabilityIntegrationTest {
         replayService.replay(50)
         assertThat(readTopic(DLT_TOPIC).count { it.value() == payload }).isEqualTo(dltCopies)
         assertThat(readTopic(QUARANTINE_TOPIC).count { it.value() == payload }).isEqualTo(1)
+    }
+
+    private fun awaitMarked(event: OrderPlaced) {
+        await().atMost(AWAIT_TIMEOUT).pollInterval(POLL_INTERVAL).untilAsserted {
+            assertThat(processedEvents.findAll().map { it.eventId }).contains(event.eventId)
+        }
     }
 
     private fun order(sellerId: Long, orderNo: String, placedAt: String) = OrderPlaced(
@@ -280,7 +288,9 @@ class SettlementReliabilityIntegrationTest {
         overrides[ConsumerConfig.ALLOW_AUTO_CREATE_TOPICS_CONFIG] = "false"
         val group = "reliability-reader-${UUID.randomUUID()}"
         return consumerFactory.createConsumer(group, "reliability-reader", null, overrides).use { consumer ->
-            val partitions = consumer.partitionsFor(topic)?.map { TopicPartition(topic, it.partition()) }.orEmpty()
+            val partitions = consumer.partitionsFor(topic, PARTITION_LOOKUP_TIMEOUT)
+                ?.map { TopicPartition(topic, it.partition()) }
+                .orEmpty()
             if (partitions.isEmpty()) {
                 return@use emptyList()
             }
@@ -335,12 +345,15 @@ class SettlementReliabilityIntegrationTest {
         const val QUARANTINE_TOPIC = "order.placed.v1.QUARANTINE"
 
         private const val CURRENCY = "KRW"
+        private const val TEST_TIMEOUT_SECONDS = 360L
+        private const val DLT_ATTEMPT_WAIT_MILLIS = 30_000L
         private val SETTLEMENT_DATE_1: LocalDate = LocalDate.of(2026, 12, 1)
         private val SETTLEMENT_DATE_2: LocalDate = LocalDate.of(2026, 12, 2)
-        private val AWAIT_TIMEOUT: Duration = Duration.ofSeconds(90)
+        private val AWAIT_TIMEOUT: Duration = Duration.ofSeconds(45)
         private val POLL_INTERVAL: Duration = Duration.ofMillis(200)
         private val POLL_TIMEOUT: Duration = Duration.ofMillis(300)
-        private const val MAX_IDLE_POLLS = 3
+        private val PARTITION_LOOKUP_TIMEOUT: Duration = Duration.ofSeconds(5)
+        private const val MAX_IDLE_POLLS = 2
         private const val SEND_TIMEOUT_SECONDS = 10L
         private const val ADMIN_TIMEOUT_SECONDS = 10L
 

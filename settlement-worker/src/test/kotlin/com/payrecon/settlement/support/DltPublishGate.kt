@@ -1,47 +1,58 @@
 package com.payrecon.settlement.support
 
 import org.apache.kafka.clients.producer.ProducerRecord
+import org.apache.kafka.common.KafkaException
 import org.springframework.kafka.core.KafkaOperations
 import org.springframework.kafka.support.SendResult
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.CountDownLatch
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * DLT 발행을 잠깐 붙잡아 두는 장치.
+ * DLT 발행만 골라 실패시키는 장치.
  *
- * "DLT 발행이 성공한 뒤에만 원본 offset이 커밋된다"를 관찰하려면, 발행이 끝나기 전의 상태를 볼 수 있어야 한다.
- * 그래서 DLT 발행용 `KafkaOperations`만 이 게이트에 세우고, 원본 토픽 발행(재처리)은 그대로 통과시킨다.
+ * "DLT 발행이 성공한 뒤에만 원본 offset이 커밋된다"를 확인하려면, 발행이 실패한 시점의 상태를 볼 수 있어야 한다.
+ * 게이트가 닫혀 있는 동안 DLT 발행을 실패시키면 Spring Kafka는 그 레코드를 복구 실패로 보고 offset을 커밋하지 않는다.
+ * 시도 횟수를 세어 두므로, 테스트는 "발행을 시도했는데도 커밋되지 않았다"를 근거로 쓸 수 있다.
+ *
+ * 원본 토픽 발행(재처리)은 게이트를 지나지 않는다.
  */
 class DltPublishGate {
-    private val entered = CountDownLatch(1)
-    private val released = CountDownLatch(1)
+    private val attempts = AtomicInteger()
 
     @Volatile
-    private var blocking = false
+    private var failing = false
 
-    fun block() {
-        blocking = true
+    /** [open]할 때까지 DLT 발행을 실패시킨다. */
+    fun failUntilOpened() {
+        failing = true
     }
 
-    fun release() {
-        blocking = false
-        released.countDown()
+    fun open() {
+        failing = false
     }
 
-    /** 발행이 게이트 앞에 도착할 때까지 기다린다. 도착하면 true. */
-    fun awaitEntered(): Boolean = entered.await(GATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+    fun attemptCount(): Int = attempts.get()
 
-    fun awaitPublishAllowed() {
-        if (!blocking) {
-            return
+    fun awaitAttempt(timeoutMillis: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMillis
+        while (System.currentTimeMillis() < deadline) {
+            if (attempts.get() > 0) {
+                return true
+            }
+            Thread.sleep(POLL_MILLIS)
         }
-        entered.countDown()
-        released.await(GATE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+        return attempts.get() > 0
+    }
+
+    fun beforePublish() {
+        attempts.incrementAndGet()
+        if (failing) {
+            throw KafkaException("테스트 주입: DLT 발행 실패")
+        }
     }
 
     companion object {
-        private const val GATE_TIMEOUT_SECONDS = 30L
+        private const val POLL_MILLIS = 20L
     }
 }
 
@@ -51,7 +62,7 @@ class GatedKafkaOperations(
     private val gate: DltPublishGate,
 ) : KafkaOperations<Any, Any> by delegate {
     override fun send(record: ProducerRecord<Any, Any>): CompletableFuture<SendResult<Any, Any>> {
-        gate.awaitPublishAllowed()
+        gate.beforePublish()
         return delegate.send(record)
     }
 }

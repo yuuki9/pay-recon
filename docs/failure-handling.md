@@ -26,9 +26,9 @@ offset만 커밋되어 이벤트가 사라졌다. **실패를 성공으로 오�
 | --- | --- | --- | --- |
 | 중복 | `processed_event`에 (consumer_group, event_id) 행이 이미 있음 | Kafka 재전달, 아웃박스 중복 발행 | 아무 것도 하지 않고 offset 커밋 |
 | 이미 반영됨 | `uk_processed_event_group_event`, `uk_ledger_entry_source` 위반 = 다른 트랜잭션이 이미 커밋함 | 동시 소비 경합의 승자 쪽이 이미 반영, TTL로 멱등키가 지워진 뒤 재배달 | offset 커밋(로그 WARN) |
-| 경합(contention) | `uk_settlement_seller_date` 위반, 낙관적/비관적 락, SQLState 40001·40P01 | 같은 셀러 일별 정산 행에 동시 유입, 동시 대사 | 짧은 지수 백오프로 재시도(기본 10ms→최대 200ms, 5회) → 소진 시 DLT |
+| 경합(contention) | `uk_settlement_seller_date` 위반, 낙관적/비관적 락, SQLState 40001·40P01, 이름을 모르는 유니크 위반(23505) | 같은 셀러 일별 정산 행에 동시 유입, 동시 대사 | 짧은 지수 백오프로 재시도(기본 10ms→최대 200ms, 5회) → 소진 시 DLT |
 | 일시 장애(transient) | 위에 해당하지 않는 예외 | DB 연결 끊김, 쿼리 타임아웃, 브로커 일시 오류 | 지수 백오프 재시도(기본 200ms→800ms, 3회) → 소진 시 DLT |
-| 영구 오류(permanent) | payload 역직렬화 실패(Jackson), 이름을 모르는 제약 위반 | 깨진 JSON, 스키마와 맞지 않는 메시지, NOT NULL 위반 | 재시도 없이 곧바로 DLT |
+| 영구 오류(permanent) | payload 역직렬화 실패(Jackson), 유니크가 아닌 무결성 위반(NOT NULL·FK 등) | 깨진 JSON, 스키마와 맞지 않는 메시지, NOT NULL 위반 | 재시도 없이 곧바로 DLT |
 
 판단은 한 곳(`ProcessingFailureClassifier`)에서만 한다. 리스너는 그 결과로 **offset을 커밋할지(중복·이미 반영됨),
 예외를 던질지(경합·일시·영구)** 만 정하고, 백오프 정책도 같은 분류를 읽는다.

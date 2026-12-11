@@ -6,11 +6,13 @@ import com.payrecon.settlement.application.failure.FailureKind
 import com.payrecon.settlement.application.failure.PermanentEventException
 import com.payrecon.settlement.application.failure.RetryableEventException
 import org.assertj.core.api.Assertions.assertThat
+import org.hibernate.exception.ConstraintViolationException
 import org.junit.jupiter.api.Test
 import org.springframework.dao.CannotAcquireLockException
 import org.springframework.dao.DataIntegrityViolationException
 import org.springframework.dao.OptimisticLockingFailureException
 import org.springframework.kafka.listener.ListenerExecutionFailedException
+import java.sql.SQLException
 
 class ProcessingFailureClassifierTest {
     private val sut = ProcessingFailureClassifier()
@@ -21,6 +23,21 @@ class ProcessingFailureClassifierTest {
         val violation = DataIntegrityViolationException(
             "could not execute statement [ERROR: duplicate key value violates unique constraint " +
                 "\"${ProcessingFailureClassifier.SETTLEMENT_UNIQUE}\"]",
+        )
+
+        assertThat(sut.classify(asContainerException(violation))).isEqualTo(FailureKind.CONTENTION)
+    }
+
+    @Test
+    fun `Hibernate 예외에 실린 제약 이름만으로도 정산 경합을 알아본다`() {
+        // 메시지에 이름이 없어도 Hibernate 6는 제약 이름을 따로 들고 있다.
+        val violation = DataIntegrityViolationException(
+            "could not execute statement",
+            ConstraintViolationException(
+                "could not execute statement",
+                SQLException("duplicate key value violates unique constraint"),
+                ProcessingFailureClassifier.SETTLEMENT_UNIQUE,
+            ),
         )
 
         assertThat(sut.classify(asContainerException(violation))).isEqualTo(FailureKind.CONTENTION)
@@ -40,12 +57,23 @@ class ProcessingFailureClassifierTest {
     }
 
     @Test
-    fun `이름을 모르는 제약 위반은 데이터 문제로 보고 영구 오류로 둔다`() {
-        val unknown = DataIntegrityViolationException(
-            "duplicate key value violates unique constraint \"uk_orders_order_no\"",
+    fun `이름을 모르는 유니크 위반은 버리지 않고 경합으로 재시도한다`() {
+        val unknownUnique = DataIntegrityViolationException(
+            "duplicate key value violates unique constraint \"uk_something_else\"",
+            SQLException("duplicate key value violates unique constraint", ProcessingFailureClassifier.UNIQUE_SQL_STATE),
         )
 
-        assertThat(sut.classify(asContainerException(unknown))).isEqualTo(FailureKind.PERMANENT)
+        assertThat(sut.classify(asContainerException(unknownUnique))).isEqualTo(FailureKind.CONTENTION)
+    }
+
+    @Test
+    fun `유니크가 아닌 무결성 위반은 데이터 문제로 보고 영구 오류로 둔다`() {
+        val notNull = DataIntegrityViolationException(
+            "null value in column \"order_no\" violates not-null constraint",
+            SQLException("null value in column \"order_no\" violates not-null constraint", "23502"),
+        )
+
+        assertThat(sut.classify(asContainerException(notNull))).isEqualTo(FailureKind.PERMANENT)
     }
 
     @Test
