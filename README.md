@@ -90,7 +90,13 @@ portfolio/payrecon
 │   ├── roadmap.md                # 3주 플랜과 완료 기준
 │   └── interview-notes.md        # 예상 질문 15개와 답변 뼈대
 ├── infra/                        # prometheus.yml, grafana 프로비저닝·대시보드
-├── k6/load-test.js               # 주문 생성 부하 (단계별 VU 램프)
+├── k6/
+│   ├── load-test.js              # 주문 생성 부하 (단계별 VU 램프)
+│   └── spike-orders.js           # 도착률 기준 부하 (flat/baseline/spike/soak)
+├── scripts/                      # 부하 실행 + 정합성 검증 하네스
+│   ├── spike-run.sh              # 빈 DB → 부하 → 드레인 → 대사 → 불변식 판정
+│   ├── failure-injection.sh      # 부하 중 소비자 kill → 재기동 → 정합성
+│   └── verify-consistency.sql    # 정합성 불변식 (PASS/FAIL + 실제 수치)
 ├── sample-data/                  # 대사 확인용 PG 정산 CSV 예시
 ├── docker-compose.yml            # postgres, kafka, prometheus, grafana, 앱 2개
 └── Makefile                      # up / down / build / test / detekt / load
@@ -156,8 +162,13 @@ curl -s -X POST 'http://localhost:8082/admin/recon/2026-12-10?force=true'
 ### 6-6. 부하 테스트
 
 ```bash
-make load        # k6 run k6/load-test.js
+make load                                 # 기존 스크립트 (단계별 VU 램프)
+scripts/spike-run.sh --profile flat       # 도착률 30,000/s × 30초 + 정합성 검증
+scripts/failure-injection.sh              # 부하 중 소비자 장애 주입 + 정합성 검증
 ```
+
+프로파일(`flat`/`baseline`/`spike`/`soak`), 결과 읽는 법, 정합성 불변식 15개, 그리고 **이 하네스가 검증하지 않는 것**은
+[부하 테스트와 정합성 하네스](docs/load-test.md)에 정리했다. 아직 실행한 측정 결과는 없다.
 
 ## 7. 검증 계획
 
@@ -172,6 +183,7 @@ make load        # k6 run k6/load-test.js
 | 단위 | 대사 재실행이 보정 엔트리를 중복 생성하지 않는다 | `ReconciliationServiceTest` | `ADJUSTMENT` 1건 유지 |
 | 통합 | DB 유니크 제약이 중복 원장 행을 막는다 | Testcontainers(`@Disabled`, 도커 필요) | `DataIntegrityViolationException` |
 | 부하 | 주문 생성 p99와 실패율 | k6 (`k6/load-test.js`) | p99 < 300ms, 실패율 < 1% — **측정 예정** |
+| 부하·정합성 | 급증 트래픽 후 주문↔아웃박스↔정산↔원장↔대사가 일치 | `scripts/spike-run.sh` + `scripts/verify-consistency.sql` | 불변식 위반 0건 — **측정 예정** |
 | 장애 | Kafka 중단 후 복구 시 이벤트 유실 없음 | 수동 시나리오(문서화 예정) | 미발행 이벤트가 복구 후 모두 발행 |
 
 장애 시나리오를 손으로 재현하는 절차는 로드맵 2주차에 `docs/runbook.md`로 추가한다(아직 없다).
@@ -204,6 +216,7 @@ make load        # k6 run k6/load-test.js
 ## 10. 문서
 
 - [아키텍처와 데이터 모델](docs/architecture.md)
+- [부하 테스트와 정합성 하네스](docs/load-test.md)
 - [ADR 0001 트랜잭셔널 아웃박스](docs/adr/0001-transactional-outbox.md) · [0002 멱등 소비자](docs/adr/0002-idempotent-consumer.md) · [0003 대사 우선](docs/adr/0003-reconciliation-first.md)
 - [3주 로드맵](docs/roadmap.md)
 - [면접 예상 질문 15개](docs/interview-notes.md)
