@@ -120,7 +120,10 @@
 
 - 단위 테스트는 가짜 저장소로 DB·Kafka 없이 돈다: 중복 소비, 아웃박스 발행 성공/실패/DEAD, 불일치 5종 분류, 자동 보정 정책.
 - 대사 재실행 멱등성은 `ReconciliationServiceTest`에서 `force=true` 두 번으로 확인한다.
-- DB 제약(유니크)으로 중복이 실제로 막히는지는 Testcontainers 통합 테스트로 두었으나 **이 환경에 도커가 없어 `@Disabled`** 로 남아 있다.
+- DB 제약(유니크)으로 중복이 실제로 막히는지는 Testcontainers 통합 테스트로 확인한다. 카프카 → 정산 → 대사 경로는
+  Testcontainers Postgres + EmbeddedKafka 통합 테스트로 CI에서 실제로 돌린다(도커가 없는 로컬에서는 `disabledWithoutDocker`로 skip).
+- 겪은 함정: GitHub Actions 러너의 Docker Engine 29는 최소 Remote API 1.44를 요구하는데 Testcontainers 1.19의 docker-java는 1.32로 호출해
+  도커를 찾지 못했고, 통합 테스트가 **초록불인 채 조용히 skip**됐다. 버전을 1.21.4로 올려 해결했다. "skip을 실행으로 착각하지 않기"가 이 작업의 핵심이었다.
 - 부하·지연·커버리지는 아직 측정하지 않았다. README에 "측정 예정"으로 표시했고, k6 스크립트와 임계값만 준비돼 있다.
 - 면접에서 물으면: "무엇을 검증했고 무엇이 아직 숫자로 없나"를 구분해서 말한다. 이 구분 자체가 이 프로젝트에서 배운 점이다.
 

@@ -12,14 +12,14 @@
 ### 작업
 
 - [x] `gradle wrapper --gradle-version 8.10` 실행, 첫 빌드 통과 (`./gradlew build`)
-- [ ] Flyway 마이그레이션과 엔티티 매핑 검증 (`ddl-auto: validate` 통과)
+- [x] Flyway 마이그레이션과 엔티티 매핑 검증 (`ddl-auto: validate` 통과) — CI 통합 테스트의 Postgres 컨테이너에서 확인
 - [ ] `docker compose up -d postgres kafka` 후 두 앱 기동
 - [ ] `POST /orders` → `orders` 1행, `outbox_event` 1행(PENDING) 확인
 - [ ] 아웃박스 폴러가 Kafka로 발행, `PUBLISHED` 전환 확인
 - [ ] 컨슈머가 `settlement` 1행, `ledger_entry` 2행(SALE/FEE) 생성 확인
 - [ ] 같은 `OrderPlaced`를 수동으로 두 번 발행해 중복 소비 방어 확인
 - [x] `OrderServiceTest`, `OutboxPublisherTest`, `SettlementServiceTest` 통과
-- [ ] Testcontainers 통합 테스트 1개를 도커 환경에서 실행하고 `@Disabled` 해제 여부 결정
+- [x] Testcontainers 통합 테스트를 `@Disabled` 대신 `disabledWithoutDocker`로 바꾸고 CI(도커)에서 실행 — 2개 PASSED
 
 ### 완료 기준 (DoD)
 

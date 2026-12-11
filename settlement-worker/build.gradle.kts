@@ -1,7 +1,7 @@
 // Spring Boot BOM이 관리하는 Testcontainers 버전을 올린다.
-// 1.19.x의 docker-java는 Docker Engine 29(최소 Remote API 1.44)와 통신하지 못해
-// Testcontainers가 도커 없음으로 판정하고 통합 테스트를 조용히 skip했다(CI 러너에서 확인).
-// 1.21.x는 API 버전을 협상하고 1.44 엔드포인트를 안다.
+// 1.19.x(docker-java 3.3.x)는 GitHub Actions 러너의 Docker Engine 29에서 도커 환경을 찾지 못해
+// 통합 테스트를 조용히 skip했다. 원인은 docker-java가 Remote API 1.32로 호출하는 것(데몬 최소 1.44)이고,
+// 1.21.4(docker-java 3.4.2)는 API 버전을 협상한다. 버전만 올려서 CI에서 두 통합 테스트가 실행되는 것을 확인했다.
 extra["testcontainers.version"] = "1.21.4"
 
 dependencies {

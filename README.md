@@ -109,7 +109,7 @@ Gradle wrapper가 저장소에 포함돼 있다. JDK 21만 있으면 첫 실행 
 ./gradlew build        # 컴파일 + 단위 테스트 + detekt
 ```
 
-Docker가 있는 환경에서 Testcontainers 통합 테스트까지 돌리려면 해당 테스트의 `@Disabled`를 풀고 `./gradlew test`를 실행한다.
+도커가 있으면 Testcontainers 통합 테스트 2개가 `./gradlew build`에 그대로 포함되고, 도커가 없으면 `@Testcontainers(disabledWithoutDocker = true)`로 자동 skip된다.
 
 ### 6-2. 로컬 인프라
 
@@ -170,7 +170,8 @@ make load        # k6 run k6/load-test.js
 | 단위 | 같은 이벤트를 두 번 소비해도 정산은 한 번 | `SettlementServiceTest` | `DUPLICATE` 반환, 원장 2줄, `orderCount` 1 |
 | 단위 | 금액이 어긋난 PG 행은 불일치로 분류 | `ReconciliationMatcherTest` | `AMOUNT_MISMATCH`, 차액 기록 |
 | 단위 | 대사 재실행이 보정 엔트리를 중복 생성하지 않는다 | `ReconciliationServiceTest` | `ADJUSTMENT` 1건 유지 |
-| 통합 | DB 유니크 제약이 중복 원장 행을 막는다 | Testcontainers(`@Disabled`, 도커 필요) | `DataIntegrityViolationException` |
+| 통합 | 카프카 발행 → 소비 → 정산 집계·원장 → PG CSV 대사가 한 경로로 이어진다 | `OrderPlacedToReconciliationIntegrationTest` (Testcontainers Postgres + EmbeddedKafka) | 일치 1·불일치 3(자동 보정 1·수동 확인 2), 중복 이벤트는 원장 1회 |
+| 통합 | DB 유니크 제약이 중복 원장 행을 막고, Flyway·`ddl-auto: validate`가 실제 Postgres에서 통과한다 | `LedgerEntryConstraintIntegrationTest` (Testcontainers Postgres) | `DataIntegrityViolationException`, 컨텍스트 기동 |
 | 부하 | 주문 생성 p99와 실패율 | k6 (`k6/load-test.js`) | p99 < 300ms, 실패율 < 1% — **측정 예정** |
 | 장애 | Kafka 중단 후 복구 시 이벤트 유실 없음 | 수동 시나리오(문서화 예정) | 미발행 이벤트가 복구 후 모두 발행 |
 
@@ -180,7 +181,7 @@ make load        # k6 run k6/load-test.js
 
 | 항목 | 상태 |
 | --- | --- |
-| 빌드·단위 테스트·detekt | **통과** — GitHub Actions CI [실행 48768407718](https://github.com/yuuki9/pay-recon/actions/runs/48768407718)에서 확인. 단위 테스트 22개 통과·실패 0, Testcontainers 통합 1건은 도커 없어 SKIPPED, detekt `maxIssues: 0` 유지. 같은 명령을 로컬 JDK 21에서도 통과 |
+| 빌드·단위·통합 테스트·detekt | **통과** — GitHub Actions CI [실행 48774777022](https://github.com/yuuki9/pay-recon/actions/runs/48774777022)에서 단위 테스트 22개 + 통합 테스트 2개가 모두 PASSED(SKIPPED 아님, 도커 사용), detekt `maxIssues: 0` 유지. 도커가 없는 로컬 JDK 21 빌드도 통과하며 그때는 통합 2건이 SKIPPED |
 | 처리량(TPS), p99 지연, 실패율 | **측정 예정** — k6 스크립트와 임계값만 준비됨 |
 | 테스트 커버리지 | **측정 예정** — JaCoCo 미설정 |
 | 아웃박스 발행 지연(주문 커밋 → Kafka 도달) | **측정 예정** |
@@ -195,10 +196,10 @@ make load        # k6 run k6/load-test.js
 - [x] `./gradlew build` 성공 (wrapper 8.10, JDK 21)
 - [x] `bootJar`가 Kotlin `main` 함수를 자동 탐지 — `mainClass` 지정 없이 실행 가능한 jar 생성
 - [x] detekt(`detekt.yml`)가 두 모듈에 적용 — `maxIssues: 0` 유지
-- [x] 단위 테스트 통과, Testcontainers 통합 테스트 1개는 `@Disabled`로 건너뜀(도커 필요)
+- [x] 단위 테스트 22개 통과, 도커가 없으면 Testcontainers 통합 테스트는 `disabledWithoutDocker`로 skip
 - [x] GitHub Actions CI 첫 실행 통과 ([run 48768407718](https://github.com/yuuki9/pay-recon/actions/runs/48768407718), build 2분 12초) — 단위 테스트 22개 PASSED, Testcontainers 1건 SKIPPED, detekt 통과
-- [ ] Flyway 마이그레이션과 JPA 엔티티 매핑이 `ddl-auto: validate`를 통과하는지(컬럼명·타입) — DB가 필요해 아직 확인하지 않음
-- [ ] Testcontainers 통합 테스트가 도커 환경에서 통과하는지
+- [x] Flyway 마이그레이션과 JPA 엔티티 매핑이 `ddl-auto: validate`를 통과하는지 — CI의 Testcontainers Postgres에서 컨텍스트가 떠서 확인
+- [x] Testcontainers 통합 테스트 2개가 도커 환경에서 통과하는지 — CI [실행 48774777022](https://github.com/yuuki9/pay-recon/actions/runs/48774777022)에서 PASSED
 - [ ] `docker compose --profile app up --build`로 두 앱이 뜨는지
 
 ## 10. 문서
