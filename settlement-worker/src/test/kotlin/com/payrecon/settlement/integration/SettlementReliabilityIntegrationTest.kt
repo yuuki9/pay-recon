@@ -16,6 +16,7 @@ import com.payrecon.settlement.support.GatedKafkaOperations
 import io.micrometer.core.instrument.MeterRegistry
 import org.apache.kafka.clients.admin.AdminClient
 import org.apache.kafka.clients.admin.AdminClientConfig
+import org.apache.kafka.clients.consumer.Consumer
 import org.apache.kafka.clients.consumer.ConsumerConfig
 import org.apache.kafka.clients.consumer.ConsumerRecord
 import org.apache.kafka.clients.producer.RecordMetadata
@@ -298,7 +299,7 @@ class SettlementReliabilityIntegrationTest {
                 idlePolls += 1
             } else {
                 idlePolls = 0
-                collected += records
+                collected.addAll(records.toList())
             }
         }
         return collected
