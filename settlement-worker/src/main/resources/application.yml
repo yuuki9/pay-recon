@@ -42,6 +42,27 @@ payrecon:
   settlement:
     topic: order.placed.v1
     fee-rate: "0.033"
+  # 실패 분류별 재시도 정책. 값의 의미는 docs/failure-handling.md 2절.
+  retry:
+    transient:
+      initial-ms: 200
+      multiplier: 2.0
+      max-ms: 800
+      max-retries: 3
+      jitter: 0.2
+    contention:
+      initial-ms: 10
+      multiplier: 2.0
+      max-ms: 200
+      max-retries: 5
+      jitter: 0.3
+  # DLT·재처리·격리. 토픽 이름은 payrecon.settlement.topic을 바꾸면 함께 바꿔야 한다.
+  dlt:
+    topic: order.placed.v1.DLT
+    quarantine-topic: order.placed.v1.QUARANTINE
+    max-replay-attempts: 2
+    replay-group: settlement-worker-dlt-replay
+    replay-limit: 100
   recon:
     cron: "0 10 0 * * *"
     pg-file-directory: ${PG_FILE_DIR:./sample-data}
