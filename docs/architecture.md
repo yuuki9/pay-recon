@@ -261,13 +261,15 @@ sequenceDiagram
 
 | 시나리오 | 무슨 일이 생기나 | 이 프로젝트의 대응 | 코드 위치 |
 | --- | --- | --- | --- |
-| **중복 소비** (at-least-once) | 같은 주문이 정산에 두 번 잡혀 셀러에게 두 배 지급 | ① `exists` 빠른 경로 ② 같은 트랜잭션에서 `processed_event` insert ③ 유니크 제약 위반 시 트랜잭션 전체 롤백 → 리스너가 ack | `SettlementService.apply`, `ProcessedEvent`, `OrderPlacedListener` |
+| **중복 소비** (at-least-once) | 같은 주문이 정산에 두 번 잡혀 셀러에게 두 배 지급 | ① `exists` 빠른 경로 ② 같은 트랜잭션에서 `processed_event` insert ③ 유니크 제약 위반은 **멱등키(processed_event) 기준으로만** 중복으로 판정. 정산 테이블 유니크 위반은 경합으로 보고 재시도 | `SettlementService.apply`, `ProcessingFailureClassifier`, `OrderPlacedListener` |
 | **중복 발행** (폴러가 상태 갱신 전에 죽음) | 같은 이벤트가 두 번 발행 | 이벤트 `eventId`가 같으므로 위의 멱등 처리로 흡수 | `OutboxPublisher`, `ProcessedEvent` |
 | **순서 뒤바뀜** | 파티션이 다르면 이벤트 순서가 뒤집힘 | 집계는 증분 합이라 순서 무관. 같은 주문의 전이는 `orderNo`를 파티션 키로 써서 같은 파티션에 보낸다 | `OrderPlacedListener`, `Settlement` |
 | **부분 실패** (집계 저장 후 원장 실패) | 정산 금액과 원장 합계가 어긋남 | 멱등 기록·집계·원장을 한 트랜잭션으로 묶어 전부 반영 또는 전부 롤백 | `SettlementService.apply` |
 | **발행 실패** (브로커 장애) | 주문은 커밋됐는데 이벤트가 안 나감 | `PENDING` 유지 + `attemptCount` 증가, 다음 폴링에서 재시도. 한도 초과 시 `DEAD` | `OutboxPublisher`, `OutboxEvent.markFailed` |
-| **소비 실패** (DB 장애 등) | 오프셋이 커밋되지 않음 | 예외를 던져 컨테이너 재시도. 재시도 사이 중복은 멱등 처리로 흡수 | `OrderPlacedListener` |
-| **poison message** (깨진 JSON) | 같은 메시지를 무한 재시도 | 재시도해도 같으므로 로그 남기고 ack. DLT 전환은 로드맵 | `OrderPlacedListener` |
+| **소비 실패** (DB 장애·경합) | 오프셋이 커밋되지 않음 | 실패를 분류해 지수 백오프로 재시도(경합은 더 짧게). 재시도 사이 중복은 멱등 처리로 흡수 | `ProcessingFailureClassifier`, `KafkaReliabilityConfig` |
+| **재시도 소진** | 같은 레코드가 계속 실패 | 원본 레코드를 `order.placed.v1.DLT`로 보낸다. DLT 발행이 성공한 뒤에만 원본 offset을 커밋 | `KafkaReliabilityConfig` |
+| **poison message** (깨진 JSON) | 같은 메시지를 무한 재시도 | 재시도해도 같으므로(영구 오류) 곧바로 DLT로 보낸다 | `OrderPlacedListener`, `KafkaReliabilityConfig` |
+| **DLT 재처리** | 고친 뒤 다시 처리해야 함 | `POST /admin/dlt/replay`가 원본 토픽으로 재발행. 재처리 횟수가 상한을 넘으면 quarantine 토픽으로 격리해 루프를 끊는다 | `DltReplayService`, `DltAdminController` |
 | **대사 불일치: 금액 차이** | 어느 쪽이 맞는지 알 수 없음 | 자동 보정 금지, `AMOUNT_MISMATCH` + `MANUAL_REVIEW` | `CorrectionPolicy` |
 | **대사 불일치: PG에만 있는 소액** | PG는 지급했는데 원장에 없음 | 1,000원 이하 단건만 `ADJUSTMENT` 기록 후 `AUTO_CORRECTED` | `CorrectionPolicy`, `ReconciliationService.adjustLedger` |
 | **대사 불일치: 원장에만 있음** | PG 반영 지연일 수도, 실제 누락일 수도 | `MISSING_IN_PG` + 수동 확인(다음날 재대사로 자연 해소되는 경우가 많다) | `ReconciliationMatcher` |
@@ -287,6 +289,9 @@ sequenceDiagram
 | PG 파일 디렉터리 | `./sample-data` | `payrecon.recon.pg-file-directory` | 파일명 `pg_settlement_yyyyMMdd.csv` |
 | 자동 보정 상한 | 1,000원 | `CorrectionPolicy.MAX_AUTO_CORRECTION_AMOUNT` | 코드 상수(설정으로 빼는 것이 다음 단계) |
 | 멱등키 TTL | 7일 | `ProcessedEventStoreAdapter.TTL` | 재배달·재처리 창구를 덮는 값 |
+| 재시도 백오프(일시 장애) | 200ms→800ms, 3회 | `payrecon.retry.transient` | 지터 포함. 소진 시 DLT |
+| 재시도 백오프(경합) | 10ms→200ms, 5회 | `payrecon.retry.contention` | 정산 유니크 위반·낙관적 락 |
+| DLT / quarantine / 재처리 | `order.placed.v1.DLT` / `.QUARANTINE` / `/admin/dlt/replay` | `payrecon.dlt` | 자세한 내용은 `docs/failure-handling.md` |
 | 멱등키 정리 | 매일 04:30 KST | `payrecon.retention.cron` | |
 | 컨슈머 동시성 | 3 | `spring.kafka.listener.concurrency` | 토픽 파티션 수와 일치 |
 
@@ -297,7 +302,7 @@ sequenceDiagram
 - **취소·환불**: `OrderStatus.CANCELLED`, `LedgerEntryType.REFUND`는 자리만 있다. 취소 이벤트와 역분개 흐름은 없다.
 - **정산 확정·지급 실행**: `Settlement.confirm()`/`markPaid()`는 있지만 이를 호출하는 스케줄러·API·은행 연동은 없다.
 - **주문 라인 정규화**: `order_line` 테이블 대신 `items_snapshot` JSON. 라인 단위 집계(상품별 매출)가 필요해지면 그때 분리한다.
-- **DLT**: poison message를 ack하고 버린다. `DeadLetterPublishingRecoverer` 연결은 로드맵.
+- **DLT 재처리 자동화**: DLT·quarantine은 토픽으로 두고 재처리 API까지 만들었다. 격리된 레코드를 자동으로 다시 투입하는 경로와 관리 화면은 없다(`docs/failure-handling.md`).
 - **대사 리포트 알림**: 메트릭 카운터만 올린다. Slack·메일 알림은 로드맵 2주차.
 - **관리자 인증**: `/admin/recon`에 인증이 없다. 로컬 전용이며 운영 전 필수 보완 항목.
 - **다중 인스턴스 배치 락**: ShedLock 같은 분산 락이 없다. 앱을 2개 이상 띄우면 대사가 겹칠 수 있다.

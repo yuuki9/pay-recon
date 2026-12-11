@@ -217,6 +217,7 @@ scripts/failure-injection.sh              # 부하 중 소비자 장애 주입 +
 ## 10. 문서
 
 - [아키텍처와 데이터 모델](docs/architecture.md)
+- [실패 처리: 분류 → 재시도 → DLT → 재처리 → 격리](docs/failure-handling.md)
 - [부하 테스트와 정합성 하네스](docs/load-test.md)
 - [ADR 0001 트랜잭셔널 아웃박스](docs/adr/0001-transactional-outbox.md) · [0002 멱등 소비자](docs/adr/0002-idempotent-consumer.md) · [0003 대사 우선](docs/adr/0003-reconciliation-first.md)
 - [3주 로드맵](docs/roadmap.md)
