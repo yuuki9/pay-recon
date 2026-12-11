@@ -7,7 +7,7 @@
 
 | 항목 | 값 |
 | --- | --- |
-| 상태 | **로컬 JDK 21에서 빌드·테스트·detekt 통과**. GitHub Actions 워크플로는 저장소에 추가한 뒤 확인할 예정. 부하·커버리지 측정은 아직 하지 않았다(아래 [측정 상태](#8-측정-상태) 참고) |
+| 상태 | **빌드·테스트·detekt가 GitHub Actions CI에서 통과** — [실행 48768407718](https://github.com/yuuki9/pay-recon/actions/runs/48768407718) (2026-12-11). 부하·커버리지 측정은 아직 하지 않았다(아래 [측정 상태](#8-측정-상태) 참고) |
 | 스택 | Kotlin 1.9.23, Spring Boot 3.3.5, Java 21, PostgreSQL 16, Kafka 3.7(KRaft), k6, Prometheus/Grafana |
 | 형태 | Gradle 멀티프로젝트 `order-api` + `settlement-worker` |
 | 선행 조건 | JDK 21, Docker, (부하 테스트 시) k6 |
@@ -180,7 +180,7 @@ make load        # k6 run k6/load-test.js
 
 | 항목 | 상태 |
 | --- | --- |
-| 빌드·단위 테스트·detekt | **로컬 통과** — JDK 21, `./gradlew clean build` (단위 테스트·detekt 포함). GitHub Actions 실행은 아직 확인하지 않았다 |
+| 빌드·단위 테스트·detekt | **통과** — GitHub Actions CI [실행 48768407718](https://github.com/yuuki9/pay-recon/actions/runs/48768407718)에서 확인. 단위 테스트 22개 통과·실패 0, Testcontainers 통합 1건은 도커 없어 SKIPPED, detekt `maxIssues: 0` 유지. 같은 명령을 로컬 JDK 21에서도 통과 |
 | 처리량(TPS), p99 지연, 실패율 | **측정 예정** — k6 스크립트와 임계값만 준비됨 |
 | 테스트 커버리지 | **측정 예정** — JaCoCo 미설정 |
 | 아웃박스 발행 지연(주문 커밋 → Kafka 도달) | **측정 예정** |
@@ -196,6 +196,7 @@ make load        # k6 run k6/load-test.js
 - [x] `bootJar`가 Kotlin `main` 함수를 자동 탐지 — `mainClass` 지정 없이 실행 가능한 jar 생성
 - [x] detekt(`detekt.yml`)가 두 모듈에 적용 — `maxIssues: 0` 유지
 - [x] 단위 테스트 통과, Testcontainers 통합 테스트 1개는 `@Disabled`로 건너뜀(도커 필요)
+- [x] GitHub Actions CI 첫 실행 통과 ([run 48768407718](https://github.com/yuuki9/pay-recon/actions/runs/48768407718), build 2분 12초) — 단위 테스트 22개 PASSED, Testcontainers 1건 SKIPPED, detekt 통과
 - [ ] Flyway 마이그레이션과 JPA 엔티티 매핑이 `ddl-auto: validate`를 통과하는지(컬럼명·타입) — DB가 필요해 아직 확인하지 않음
 - [ ] Testcontainers 통합 테스트가 도커 환경에서 통과하는지
 - [ ] `docker compose --profile app up --build`로 두 앱이 뜨는지
