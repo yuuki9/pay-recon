@@ -285,19 +285,23 @@ class SettlementReliabilityIntegrationTest {
             }
             consumer.assign(partitions)
             consumer.seekToBeginning(partitions)
-            val collected = mutableListOf<ConsumerRecord<String, String>>()
-            var idlePolls = 0
-            while (idlePolls < MAX_IDLE_POLLS) {
-                val records = consumer.poll(POLL_TIMEOUT)
-                if (records.isEmpty()) {
-                    idlePolls += 1
-                } else {
-                    idlePolls = 0
-                    records.forEach { collected += it }
-                }
-            }
-            collected
+            drain(consumer)
         }
+    }
+
+    private fun drain(consumer: Consumer<String, String>): List<ConsumerRecord<String, String>> {
+        val collected = mutableListOf<ConsumerRecord<String, String>>()
+        var idlePolls = 0
+        while (idlePolls < MAX_IDLE_POLLS) {
+            val records = consumer.poll(POLL_TIMEOUT)
+            if (records.isEmpty()) {
+                idlePolls += 1
+            } else {
+                idlePolls = 0
+                collected += records
+            }
+        }
+        return collected
     }
 
     /** DLT에 쌓인 해당 payload의 재처리 횟수(x-replay-count) 목록. */

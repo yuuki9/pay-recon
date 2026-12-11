@@ -108,15 +108,17 @@ class DltReplayService(
         if (committed == null) {
             consumer.seekToBeginning(listOf(partition))
         } else {
-            consumer.seek(partition, committed.offset)
+            consumer.seek(partition, committed.offset())
         }
     }
 
     /** 한 레코드를 원본 토픽으로 다시 보낸다. 성공하면 null, 실패하면 사유를 돌려준다. */
     private fun republish(consumer: Consumer<String, String>, record: ConsumerRecord<String, String>): String? =
         try {
+            // 파티션을 비워 두면 프로듀서가 고른다(DeadLetterPublishingRecoverer와 같은 방식).
             val outbound: ProducerRecord<String, String> = ProducerRecord(
                 settlementProperties.topic,
+                null,
                 record.key(),
                 record.value(),
                 replayHeaders(record),
