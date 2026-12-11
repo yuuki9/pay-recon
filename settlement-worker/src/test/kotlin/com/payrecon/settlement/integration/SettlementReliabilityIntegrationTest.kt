@@ -351,9 +351,9 @@ class SettlementReliabilityIntegrationTest {
         private val SETTLEMENT_DATE_2: LocalDate = LocalDate.of(2026, 12, 2)
         private val AWAIT_TIMEOUT: Duration = Duration.ofSeconds(45)
         private val POLL_INTERVAL: Duration = Duration.ofMillis(200)
-        private val POLL_TIMEOUT: Duration = Duration.ofMillis(300)
+        private val POLL_TIMEOUT: Duration = Duration.ofMillis(1000)
         private val PARTITION_LOOKUP_TIMEOUT: Duration = Duration.ofSeconds(5)
-        private const val MAX_IDLE_POLLS = 2
+        private const val MAX_IDLE_POLLS = 3
         private const val SEND_TIMEOUT_SECONDS = 10L
         private const val ADMIN_TIMEOUT_SECONDS = 10L
 

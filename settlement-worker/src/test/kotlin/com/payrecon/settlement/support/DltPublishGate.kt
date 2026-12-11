@@ -3,6 +3,7 @@ package com.payrecon.settlement.support
 import org.apache.kafka.clients.producer.ProducerRecord
 import org.apache.kafka.common.KafkaException
 import org.springframework.kafka.core.KafkaOperations
+import org.springframework.kafka.core.ProducerFactory
 import org.springframework.kafka.support.SendResult
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.atomic.AtomicInteger
@@ -61,6 +62,11 @@ class GatedKafkaOperations(
     private val delegate: KafkaOperations<Any, Any>,
     private val gate: DltPublishGate,
 ) : KafkaOperations<Any, Any> by delegate {
+    /**
+     * Kotlin 클래스 위임은 Java 인터페이스의 default 메서드를 넘기지 않는다(인터페이스 기본 구현이 실행된다).
+     * DeadLetterPublishingRecoverer가 발행 타임아웃을 계산할 때 쓰므로 직접 넘긴다.
+     */
+    override fun getProducerFactory(): ProducerFactory<Any, Any> = delegate.producerFactory
     override fun send(record: ProducerRecord<Any, Any>): CompletableFuture<SendResult<Any, Any>> {
         gate.beforePublish()
         return delegate.send(record)
