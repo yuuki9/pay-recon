@@ -163,7 +163,7 @@ curl -s -X POST 'http://localhost:8082/admin/recon/2026-12-10?force=true'
 
 ```bash
 make load                                 # 기존 스크립트 (단계별 VU 램프)
-scripts/spike-run.sh --profile flat       # 도착률 30,000/s × 30초 + 정합성 검증
+scripts/spike-run.sh --profile flat       # 도착률 1,000/s × 30초(30,000건) + 정합성 검증
 scripts/failure-injection.sh              # 부하 중 소비자 장애 주입 + 정합성 검증
 ```
 

@@ -15,20 +15,38 @@
 | 질문 | 무엇으로 답하나 | 왜 따로 보나 |
 | --- | --- | --- |
 | **얼마나 받을 수 있는가** (용량·무릎 지점) | `PROFILE=baseline` 의 도착률별 p99·실패율 | 트래픽 절대량은 노트북 코어·메모리·Postgres 설정에 좌우된다. 정합성과 섞으면 "느려서 못 넣은 것"과 "빠졌거나 두 번 들어간 것"이 구분되지 않는다 |
-| **몰려도 돈이 틀어지지 않는가** (정합성) | 드레인 후 `verify-consistency.sql` 의 21개 불변식(대조군 포함) | 정합성은 부하량과 무관하게 참이어야 한다. 초당 3만 건을 못 받아도, 받은 주문은 정확히 한 번 정산되어야 한다 |
+| **몰려도 돈이 틀어지지 않는가** (정합성) | 드레인 후 `verify-consistency.sql` 의 21개 불변식(대조군 포함) | 정합성은 부하량과 무관하게 참이어야 한다. 초당 1,000건을 못 받아도, 받은 주문은 정확히 한 번 정산되어야 한다 |
 
 그래서 스크립트는 **부하 → 드레인 → 정합성 판정** 순서로 돌고, 종료 코드는 오직 정합성 위반에만 반응한다.
 k6 의 threshold 실패(포화 시 정상)는 종료 코드에 넣지 않는다.
 
-### 3만 건/초 × 30초가 왜 특별한가
+### 1-1. 왜 30,000/초가 아니라 30,000건인가 (기본값의 근거)
 
-`PROFILE=flat` 의 기본값은 `RATE=30000`, `DURATION=30s`, 즉 **90만 건**이다.
-이 숫자는 "이 시스템이 받아야 할 목표"가 아니라 **한 번도 닿아 본 적 없는 상한을 찍어 보는 실험**이다.
+`PROFILE=flat` 의 기본값은 `RATE=1000`, `DURATION=30s`, 즉 **30,000건**이다.
+예전 기본값은 `RATE=30000`(90만 건)이었지만, 그 숫자는 **이 시스템의 처리량으로 설명할 수 없다**.
+단일 Postgres 한 대·단일 order-api 컨테이너(커넥션 풀 10)·단일 k6 인스턴스 조합에서 30,000/s 는
+애플리케이션이 아니라 측정 환경이 먼저 무너지는 숫자이고, `dropped_iterations > 0` 이 섞인 실행의 p99 는
+"이 시스템의 지연"이라고 부를 수 없다.
 
-[예상] 단일 Postgres·단일 order-api 컨테이너(커넥션 풀 10)·단일 k6 인스턴스로 90만 건을 30초에 넣는 것은
-사실상 불가능하다. 게다가 **이벤트 발행 경로 자체가 초당 100건 근처로 묶여 있다**(아래 4-2절).
-그래서 3만/s 실험은 "정합성 검증"이 아니라 "어디서 무너지는지 보는 실험"으로 읽어야 하고,
-정합성을 확인하려면 `RATE` 를 낮춰(예: `RATE=300 DURATION=30s` = 9,000건) 드레인이 끝나는 규모로 돌려야 한다.
+그래서 기본값을 **측정·설명 가능한 규모**로 내리고, 대신 *같은 조건의 비교*로 말한다.
+
+| 축 | 예전 기본값 | 지금 기본값 | 왜 이 값인가 |
+| --- | --- | --- | --- |
+| flat 도착률 | 30,000/s (90만 건) | **1,000/s (30,000건)** | 30초 안에 넣고, 드레인까지 끝내고, 발생기가 막히지 않는(`dropped_iterations=0`) 규모. 1,000/s 는 커넥션 풀 10·배치 크기·폴링 주기로 산수가 맞는 숫자다 |
+| baseline 최대 | 2,000/s | **1,200/s** | 무릎을 찾는 구간의 **시작값**일 뿐이다. baseline 을 돌려 실제 무릎을 찾으면 `PEAK_RATE` 를 그 값으로 바꿔 쓴다 |
+| spike 급증 | baseline×2 | **baseline×1.5 (기본 1,800/s)** | 1.5배는 급증과 회복을 같은 실행에서 관찰할 수 있는 폭이다. 2배는 앱·DB·k6 가 같이 무너져 "어디서 무너졌는지"가 구분되지 않는다 |
+| soak | 720/s × 30분 | **600/s × 30분 (108만 건)** | 무릎의 50%에서 30분을 버티는지. 길게 봐야 보이는 누수·풀 고갈·디스크 증가용 |
+
+핵심은 **before/after 를 같은 조건에서 말할 수 있다**는 점이다. 아웃박스 발행 상한(4-2절)이
+100건/초이던 때와 그것을 끌어올린 뒤에, 같은 `PROFILE=flat`(1,000/s × 30초)으로 돌려
+**드레인 소요 시간**과 `order_created_201` 을 비교하면 개선이 숫자로 드러난다.
+30,000/s 실험은 그 비교에 쓸 수 없다(양쪽 모두 드레인이 끝나지 않아 차이가 보이지 않는다).
+
+> [예상] 은 코드·설정에서 계산한 값, [측정] 은 실제로 돌려서 나온 값이다. 이 문서에 [측정] 값은 아직 0개다.
+
+더 큰 숫자를 보고 싶으면 기본값을 바꾸지 말고 `RATE=30000 DURATION=30s` 처럼 **명시**한다.
+그 실행은 "정합성 검증"이 아니라 "어디서 무너지는지 보는 실험"으로 읽고 `dropped_iterations` 를 함께 인용한다.
+정합성만 보려면 `RATE=300 DURATION=30s`(9,000건)처럼 드레인이 확실히 끝나는 규모로 돌린다.
 
 ---
 
@@ -53,10 +71,10 @@ k6 의 threshold 실패(포화 시 정상)는 종료 코드에 넣지 않는다.
 ### 3-1. 스파이크/부하 + 정합성 (한 번에)
 
 ```bash
-scripts/spike-run.sh --profile flat        # 30,000/s × 30s (기본)
-scripts/spike-run.sh --profile baseline    # 0 → 2,000/s, 5분
-scripts/spike-run.sh --profile spike       # 1분 baseline → 30s 급증 → 1분 baseline
-scripts/spike-run.sh --profile soak        # 1,200/s × 30분
+scripts/spike-run.sh --profile flat        # 1,000/s × 30s = 30,000건 (기본)
+scripts/spike-run.sh --profile baseline    # 0 → 1,200/s, 5분
+scripts/spike-run.sh --profile spike       # 1분 600/s → 30s 1,800/s → 1분 600/s
+scripts/spike-run.sh --profile soak        # 600/s × 30분 (108만 건)
 ```
 
 동작 순서:
@@ -90,11 +108,14 @@ scripts/failure-injection.sh --down-after 5 --down-for 60
 | --- | --- | --- |
 | `--keep-data` | 꺼짐 | 볼륨·DB 를 지우지 않고 이어서 측정. 이전 실행 데이터가 남으므로 `HTTP 201 ↔ orders` 검사는 자동으로 건너뛴다(SKIP) |
 | `--no-build` | 꺼짐 | 이미지 재빌드 없이 기동(두 번째 실행부터 시간 절약) |
-| `RATE` | 프로파일별 | 목표 도착률(건/초). flat=30000, spike=`PEAK_RATE`×2, soak=`PEAK_RATE`×0.6 |
+| `RATE` | 프로파일별 | 목표 도착률(건/초). flat=`FLAT_RATE`(1000), spike=`PEAK_RATE`×`SPIKE_FACTOR`(1800), soak=`PEAK_RATE`×`SOAK_FACTOR`(600) |
+| `FLAT_RATE` | `1000` | flat 의 목표 도착률. 30초면 30,000건 |
 | `DURATION` | `30s` | flat 의 부하 시간, **spike 에서는 급증 구간 길이** |
-| `PEAK_RATE` | `2000` | baseline 이 올라갈 최대 도착률, spike/soak 기본값의 기준 |
+| `PEAK_RATE` | `1200` | baseline 이 올라갈 최대 도착률(시작값), spike/soak 기본값의 기준 |
+| `SPIKE_FACTOR` | `1.5` | 급증 도착률 = `PEAK_RATE` × 이 값 |
+| `SOAK_FACTOR` | `0.5` | soak 도착률 = `PEAK_RATE` × 이 값 |
 | `BASELINE_MINUTES` | `5` | baseline 상승 구간(1분씩 5단계) |
-| `BASE_RATE` | `200` | spike 앞뒤 baseline 도착률 |
+| `BASE_RATE` | `600` | spike 앞뒤 baseline 도착률 (= `PEAK_RATE`의 50%) |
 | `SOAK_DURATION` | `30m` | soak 길이 |
 | `SELLERS` | `20` | sellerId 난수 범위(1..SELLERS) |
 | `PRE_ALLOCATED_VUS` | `ceil(rate×0.05)` | 미리 띄울 VU 수(평균 지연 50ms 가정) |
@@ -105,8 +126,9 @@ scripts/failure-injection.sh --down-after 5 --down-for 60
 | `FEE_RATE` | `application.yml` 의 값(0.033) | 금액 검증식에 쓰는 수수료율 |
 
 `PRE_ALLOCATED_VUS`/`MAX_VUS` 기본값의 근거: constant-arrival-rate 는 **VU 수 ÷ 평균 지연** 만큼의 도착률을 낸다.
-3만/s 에서 지연이 50ms 면 1,500 VU, 200ms 면 6,000 VU 가 필요하다. 그보다 느려지면 k6 가 `maxVUs` 까지 늘리다가
-그마저 모자라면 `dropped_iterations` 로 한계를 알린다. **이 값은 성능이 아니라 산수에서 나온 값이다.**
+기본 1,000/s 에서 지연이 50ms 면 50 VU, 200ms 면 200 VU 가 필요하다(급증 1,800/s 면 90·360 VU).
+그보다 느려지면 k6 가 `maxVUs` 까지 늘리다가 그마저 모자라면 `dropped_iterations` 로 한계를 알린다.
+**이 값은 성능이 아니라 산수에서 나온 값이다.**
 
 ---
 
@@ -115,7 +137,7 @@ scripts/failure-injection.sh --down-after 5 --down-for 60
 | # | 케이스 | 명령 | 무엇을 판단하나 | 소요 [예상] | 남길 증거 |
 | --- | --- | --- | --- | --- | --- |
 | 1 | **용량 측정** (무릎 지점) | `scripts/spike-run.sh --profile baseline` | 어느 도착률에서 p99 가 꺾이고 5xx 가 나오는가. 그 지점이 이후 케이스의 기준값이 된다 | 5분 + 드레인 | `summary.json`, Grafana p99·처리량 스크린샷, `env.txt` |
-| 2 | **스파이크** | `scripts/spike-run.sh --profile spike -e RATE=<1번×2>` | 급증 30초 구간에서 실패율·지연이 얼마나 튀고, 급증이 끝난 뒤 1분 안에 baseline 지연으로 **회복**하는가 | 2분 30초 + 드레인 | `summary.json`(phase 태그), Grafana 시계열, `consistency.txt` |
+| 2 | **스파이크** | `scripts/spike-run.sh --profile spike` (기본 1.5배) | 급증 30초 구간에서 실패율·지연이 얼마나 튀고, 급증이 끝난 뒤 1분 안에 baseline 지연으로 **회복**하는가 | 2분 30초 + 드레인 | `summary.json`(phase 태그), Grafana 시계열, `consistency.txt` |
 | 3 | **소크** | `scripts/spike-run.sh --profile soak` | 30분 동안 지연·메모리·커넥션이 **단조 증가**하는가(누수·풀 고갈·디스크 증가) | 30분 + 드레인 | `summary.json`, Grafana 30분 시계열, `docker stats` 기록 |
 | 4 | **소비자 장애** | `scripts/failure-injection.sh` | 처리 도중 소비자가 죽어 재배달됐을 때 정산이 두 번 잡히지도, 빠지지도 않는가 | 부하 + 30초 정지 + 드레인 | `consistency.txt`, `settlement-worker.log`(중복 감지 건수), `env.txt` |
 | 5 | **튜닝 비교** | 아래 4-4절 절차 | 같은 부하에서 설정 A/B 중 무엇이 p99 와 드레인 시간을 줄이는가 | 2회 실행 | `summary.json` 2개, 비교표 |
@@ -148,13 +170,17 @@ scripts/failure-injection.sh --down-after 5 --down-for 60
 ### 4-3. 디스크·시간 [예상]
 
 주문 1건이 만드는 행: `orders` 1 + `outbox_event` 1 + `processed_event` 1 + `ledger_entry` 2 = **5행**.
-90만 건이면 약 **450만 행**이다(정산 집계 `settlement` 는 셀러×날짜 수만큼).
+기본 soak(108만 건)면 약 **540만 행**이다(정산 집계 `settlement` 는 셀러×날짜 수만큼).
 
 | 규모 | 행 수 | 디스크 [예상] |
 | --- | --- | --- |
-| 9,000건 (RATE=300×30s) | 45,000 | 수십 MB |
-| 90,000건 (RATE=3,000×30s) | 450,000 | 100~200 MB |
-| 900,000건 (RATE=30,000×30s) | 4,500,000 | 1~2 GB (outbox payload JSON·인덱스·WAL 포함) |
+| 9,000건 (`RATE=300`×30s, 정합성 확인용) | 45,000 | 수십 MB |
+| 30,000건 (기본 flat: 1,000/s×30s) | 150,000 | 100~200 MB |
+| 54,000건 (기본 spike: 급증 1,800/s×30s 포함) | 270,000 | 200~300 MB |
+| 1,080,000건 (기본 soak: 600/s×30분) | 5,400,000 | 1~2 GB (outbox payload JSON·인덱스·WAL 포함) |
+
+[예상] soak 은 디스크·드레인 시간이 가장 큰 케이스다. 노트북에서 처음 돌릴 때는
+`SOAK_DURATION=5m`(18만 건)으로 한 번 돌려 시간·용량을 잰 뒤 30분으로 늘리는 편이 안전하다.
 
 정확한 값은 [측정 필요]. `outbox_event.payload` 가 행당 가장 크고(이벤트 JSON 사본), 인덱스가 5개 붙는다.
 
@@ -200,6 +226,52 @@ PY
 
 표에는 **p99, 처리량(req/s), 실패율, dropped_iterations, 드레인 소요, 정합성 failures** 를 같은 행에 적는다.
 드레인 소요는 `run.log` 의 `드레인 완료: Ns` 줄에서 읽는다.
+
+### 4-5. 포트폴리오용 수치 표 (기본값·예상 소요·무엇을 보여 주는지)
+
+이력서·블로그·PR 에 붙일 숫자를 **한 표에서** 읽을 수 있게 정리했다.
+[예상] 은 코드·설정에서 계산한 추정, **[측정]** 은 실제로 돌려서 나온 값이다(현재 0건).
+측정값을 채울 때는 같은 행에 **4-5-2 의 환경 정보**를 반드시 함께 적는다.
+
+#### 4-5-1. 시나리오별 기본값과 기대치
+
+| 시나리오 | 명령 | 기본 도착률 | 길이 | 총 건수 [예상] | 부하 소요 [예상] | 드레인 [예상] | 무엇을 보여 주는지 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| flat (기본) | `--profile flat` | 1,000/s | 30초 | 30,000건 | 30초 | 30,000 ÷ 발행 상한(4-2절) | **비교의 기준선.** 발행 상한 개선 전/후를 같은 조건으로 재는 실행 |
+| baseline | `--profile baseline` | 0 → 1,200/s | 5분 | 180,000건 | 5분 | 180,000 ÷ 발행 상한 | **무릎 지점.** 어느 도착률에서 p99·5xx 가 꺾이는지. 이 값이 spike/soak 의 `PEAK_RATE` 가 된다 |
+| spike | `--profile spike` | 600 → 1,800 → 600/s | 2분 30초 | 126,000건 | 2분 30초 | 126,000 ÷ 발행 상한 | **급증과 회복.** 급증 30초의 실패·지연 상승과, 끝난 뒤 1분 안에 baseline 으로 돌아오는지(`phase` 태그 두 구간 비교) |
+| soak | `--profile soak` | 600/s | 30분 | 1,080,000건 | 30분 | 1,080,000 ÷ 발행 상한 | **누수·고갈.** 시작 5분 vs 마지막 5분의 p99·메모리·커넥션 추세 |
+| 소비자 장애 | `scripts/failure-injection.sh` | flat 과 같음 | 30초 + 30초 정지 | 30,000건 | 약 1분 30초 | 같음 | **정합성.** 재배달돼도 이중 지급 0·유실 0 (`consistency.txt`) |
+
+`총 건수`는 `도착률 × 길이` 산수다(예: flat 1,000×30 = 30,000). `드레인`은 그 건수를 아웃박스 발행 상한으로
+나눈 값이라 **코드 상한이 바뀌면 같이 바뀐다**(4-2절이 유일한 출처). 아래 실측 표의 `[측정]` 칸이 채워지기 전까지
+이 표의 시간은 전부 [예상] 이다.
+
+같은 표에 측정값을 채울 때의 형식:
+
+| 시나리오 | 기본값 [예상] | 실측 처리량 [측정] | p99 [측정] | 5xx [측정] | dropped_iterations [측정] | 드레인 [측정] | 정합성 [측정] |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| flat (개선 전) | 1,000/s × 30s | | | | | | |
+| flat (개선 후) | 1,000/s × 30s | | | | | | |
+
+"개선 전/후" 두 줄이 이 표의 핵심이다. 같은 커밋·같은 기계에서 `payrecon.outbox.*` 설정만 바꿔 두 번 돌리고
+(4-4절), **드레인 소요**와 **주문 커밋 → Kafka 발행 지연**을 비교한다. 처리량(req/s)만 보면 두 실행이
+비슷하게 나오는데(주문 API 는 발행과 무관하게 201 을 준다), 차이는 드레인과 발행 지연에 나타난다.
+
+#### 4-5-2. 측정값과 함께 적는 환경 정보 (한 실행 = 한 행)
+
+| 항목 | 이 실행의 값 [측정] | 왜 필요한가 |
+| --- | --- | --- |
+| commit (`env.txt` 의 `git_commit`) | | 코드 버전이 다르면 비교가 아니다 |
+| 호스트 CPU/메모리 | | 처리량의 1차 변수 |
+| Docker VM 할당(코어/메모리) | | macOS·Windows 는 호스트와 다르다 |
+| k6 인스턴스 수 | | 1대면 발생기 한계가 먼저 온다(`dropped_iterations`) |
+| order-api / settlement-worker 인스턴스 수 | | 스케일아웃 여부 |
+| Postgres 설정(`shared_buffers`, `max_connections`, `fsync`) | | 기본값인지 튜닝했는지 |
+| Kafka 파티션 수 | | 소비 병렬성 상한 |
+| 바꾼 설정(한 번에 하나) | | A/B 비교의 유일한 변수 |
+
+전체 목록과 `env.txt` 자동 수집 항목은 7절에 있다. 이 표는 **인용할 때 같이 적을 최소 세트**다.
 
 ---
 
@@ -324,7 +396,7 @@ ORD-20261210-A1B2C3D4,19800,653,KRW,2026-12-10T12:00:00Z
 | CPU 코어 수 (호스트) | 처리량의 1차 변수 | `host_cpu_cores` |
 | 메모리 (호스트) | JVM·Postgres 캐시·k6 | `host_mem_total` |
 | Docker VM 할당(코어/메모리) | macOS·Windows 는 VM 안에서 돈다. 호스트 스펙과 다르다 | `docker_cpu`, `docker_mem_bytes` |
-| k6 인스턴스 수 | 1대면 3만/s 는 발생기에서 먼저 막힌다 | `k6_instances` |
+| k6 인스턴스 수 | 1대면 1,000/s 부근에서도 발생기가 먼저 막힐 수 있다(`dropped_iterations` 로 드러난다) | `k6_instances` |
 | order-api / settlement-worker 인스턴스 수 | 1개씩인지 스케일아웃했는지 | `order_api_instances`, `settlement_worker_instances` |
 | Kafka 파티션 수 | 소비 병렬성의 상한(파티션 ≥ 컨슈머 동시성) | `kafka_partitions_order_placed_v1` |
 | Postgres 인스턴스 수·설정 | `shared_buffers`, `fsync`, `max_connections` | 수동으로 적는다 |

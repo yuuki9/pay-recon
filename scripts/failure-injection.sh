@@ -39,7 +39,7 @@ usage() {
 사용: scripts/failure-injection.sh [옵션]
 
 옵션
-  --profile flat|baseline|spike|soak  부하 프로파일 (기본 flat: 30,000/s × 30s)
+  --profile flat|baseline|spike|soak  부하 프로파일 (기본 flat: 1,000/s × 30s = 30,000건)
   --down-after 초                     k6 시작 후 소비자를 죽일 시점 (기본 10)
   --down-for 초                       소비자를 죽여 둘 시간 (기본 30)
   --target 서비스명                   죽일 서비스 (기본 settlement-worker)
