@@ -11,15 +11,18 @@ import { randomIntBetween } from 'https://jslib.k6.io/k6-utils/1.4.0/index.js';
  * 밀어넣으므로, 처리 못 한 요청은 대기하거나 실패하고, 발생기가 못 낸 요청은 dropped_iterations 로 드러난다.
  *
  * ── 프로파일(PROFILE) ──────────────────────────────────────────────────────
- * flat      : 고정 RATE(기본 30,000/s)를 DURATION(기본 30s) 동안. 기본값. 목표는 90만 건이지만
- *             단일 Postgres·단일 k6 로는 닿기 어렵다. 그러면 RATE 를 낮춰 정합성만 보거나 k6 를
- *             여러 대로 나누고, 발생기가 포화되면 dropped_iterations 가 0 이 아니게 된다.
- * baseline  : ramping-arrival-rate 로 0 → PEAK_RATE(기본 2,000/s)까지 5분간 5단계 상승.
+ * flat      : 고정 FLAT_RATE(기본 1,000/s)를 DURATION(기본 30s) 동안. 기본값. 총 30,000건.
+ *             30,000/s(90만 건)는 단일 Postgres·단일 order-api·단일 k6 로 설명할 수 없는 숫자라
+ *             기본값에서 뺐다. 1,000/s 는 코드 설정(배치·폴링·풀 크기)과 1:1 로 계산해 설명할 수 있고,
+ *             아웃박스 발행 상한을 100/s 에서 끌어올린 전/후를 같은 조건으로 비교할 수 있는 규모다.
+ *             더 크게 보려면 RATE=30000 처럼 명시한다(그때는 dropped_iterations 를 먼저 확인한다).
+ * baseline  : ramping-arrival-rate 로 0 → PEAK_RATE(기본 1,200/s)까지 5분간 5단계 상승.
  *             p99 가 꺾이고 실패가 생기는 지점(무릎)을 찾는 용량 측정용. 그 값이 spike/soak 의 기준이 된다.
- * spike     : 1분 baseline(BASE_RATE) → 30초 RATE(baseline 무릎과 2배) → 1분 baseline.
+ * spike     : 1분 baseline(BASE_RATE, 기본 600/s) → 30초 급증(PEAK_RATE × 1.5 = 1,800/s) → 1분 baseline.
  *             세 시나리오를 시간차로 붙여 급증과 회복 구간을 phase 태그로 나눠 본다.
- * soak      : baseline 무릎의 60%(RATE)를 SOAK_DURATION(기본 30분). 누수·커넥션 고갈·GC·디스크처럼
- *             "짧게는 안 보이고 길게 보이는" 문제를 찾는다.
+ * soak      : baseline 무릎의 50%(기본 600/s)를 SOAK_DURATION(기본 30분). 누수·커넥션 고갈·GC·디스크처럼
+ *             "짧게는 안 보이고 길게 보이는" 문제를 찾는다. 30분 × 600/s = 108만 건이므로
+ *             디스크·소요 시간을 먼저 계산하고 돌린다(docs/load-test.md 4-3절).
  * ── 지표 ──────────────────────────────────────────────────────────────────
  * - dropped_iterations > 0 : 발생기(k6)가 목표 도착률을 못 냈다. 이 실행의 지연·실패는 "시스템 한계"가
  *                            아니라 "발생기 한계"가 섞인 값이므로 그대로 인용하면 안 된다.
@@ -37,9 +40,13 @@ const BASE_URL = __ENV.BASE_URL || 'http://localhost:8081';
 const SELLERS = Number(__ENV.SELLERS || 20);
 const TEST_ID = __ENV.TEST_ID || 'adhoc';
 
-const PEAK_RATE = Number(__ENV.PEAK_RATE || 2000);
+// 기본값은 "설명 가능한 포트폴리오 수치"에서 왔다. 근거는 docs/load-test.md 1-1절·4-5절.
+const FLAT_RATE = Number(__ENV.FLAT_RATE || 1000);
+const PEAK_RATE = Number(__ENV.PEAK_RATE || 1200);
 const BASELINE_MINUTES = Number(__ENV.BASELINE_MINUTES || 5);
-const BASE_RATE = Number(__ENV.BASE_RATE || 200);
+const BASE_RATE = Number(__ENV.BASE_RATE || 600);
+const SPIKE_FACTOR = Number(__ENV.SPIKE_FACTOR || 1.5);
+const SOAK_FACTOR = Number(__ENV.SOAK_FACTOR || 0.5);
 const SOAK_DURATION = __ENV.SOAK_DURATION || '30m';
 const DURATION = __ENV.DURATION || '30s';
 
@@ -51,8 +58,10 @@ if (!VALID_PROFILES.includes(PROFILE)) {
 }
 
 /**
- * 프로파일별 목표 도착률(건/초). RATE 를 주면 그것을 쓴다. 안 주면 flat 30000(요구 시나리오),
- * spike·soak 은 baseline 무릎의 2배·60% 자리라 PEAK_RATE 기준 4000·1200 을 둔다(측정값이 아니라 자리표시).
+ * 프로파일별 목표 도착률(건/초). RATE 를 주면 그것을 쓴다. 안 주면 flat 1,000(기본),
+ * spike = PEAK_RATE × 1.5, soak = PEAK_RATE × 0.5. PEAK_RATE 자체가 측정값이 아니라
+ * "단일 Postgres 한 대에서 무릎이 나올 만한 자리"로 잡은 시작값이므로, baseline 을 먼저 돌려
+ * 실제 무릎을 찾은 뒤 PEAK_RATE 를 그 값으로 바꿔 쓰는 것이 정상적인 순서다.
  */
 function resolveRate() {
   if (__ENV.RATE) {
@@ -62,11 +71,11 @@ function resolveRate() {
     case 'baseline':
       return PEAK_RATE;
     case 'spike':
-      return Math.round(PEAK_RATE * 2);
+      return Math.round(PEAK_RATE * SPIKE_FACTOR);
     case 'soak':
-      return Math.round(PEAK_RATE * 0.6);
+      return Math.round(PEAK_RATE * SOAK_FACTOR);
     default:
-      return 30000;
+      return FLAT_RATE;
   }
 }
 
@@ -79,6 +88,7 @@ if (!Number.isFinite(RATE) || RATE <= 0) {
  * VU 수 산정. constant-arrival-rate 는 "VU 수 × (1/지연)" 만큼의 도착률을 낸다.
  * 목표 도착률에서 평균 지연이 50ms 라면 rate×0.05 개, 200ms 라면 rate×0.2 개가 필요하다.
  * preAllocatedVUs 는 50ms 가정, maxVUs 는 200ms 가정에서 온 값이고, 둘 다 env 로 덮을 수 있다.
+ * (기본 1,000/s 라면 50·200 VU, 급증 1,800/s 라면 90·360 VU 가 필요하다는 뜻이다.)
  * 더 느려지면 k6 가 maxVUs 까지 늘리다가 그마저 부족하면 dropped_iterations 로 한계를 알린다.
  */
 function vuPlan(rate) {

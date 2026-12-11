@@ -31,7 +31,7 @@ usage() {
 사용: scripts/spike-run.sh [옵션]
 
 옵션
-  --profile flat|baseline|spike|soak  k6 프로파일 (기본 flat: 30,000/s × 30s)
+  --profile flat|baseline|spike|soak  k6 프로파일 (기본 flat: 1,000/s × 30s = 30,000건)
   --keep-data                         기존 볼륨·DB 를 지우지 않고 이어서 측정
   --no-build                          이미지 재빌드 없이 기존 이미지로 기동
   -h, --help                          이 도움말
