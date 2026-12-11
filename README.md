@@ -1,6 +1,6 @@
 # PayRecon
 
-[![ci](https://github.com/yuuki9/payrecon/actions/workflows/ci.yml/badge.svg)](https://github.com/yuuki9/payrecon/actions/workflows/ci.yml)
+[![ci](https://github.com/yuuki9/pay-recon/actions/workflows/ci.yml/badge.svg)](https://github.com/yuuki9/pay-recon/actions/workflows/ci.yml)
 
 > **주문이 몰려도 돈이 틀어지지 않는 백엔드**
 > 주문 이벤트 → 셀러 일별 정산 → PG 정산 파일 대사까지, 정합성을 코드로 다루는 Kotlin/Spring 프로젝트.
