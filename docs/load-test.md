@@ -158,14 +158,34 @@ scripts/failure-injection.sh --down-after 5 --down-for 60
 
 이 프로젝트에서 처리량을 먼저 묶는 곳은 주문 API 가 아니라 **아웃박스 폴러**다.
 
-- `payrecon.outbox.batch-size=100`, `poll-interval-ms=1000`, `@Scheduled(fixedDelay=...)` → 한 주기 = 발행 작업 + 1초
-- `KafkaEventPublisher.publish` 는 `send(...).get(5s)` 로 **동기 대기**하고, 폴러는 이벤트를 **순차로** 발행한다
-  (`OutboxPublisher.publishPending`)
-- 따라서 [예상] 발행 처리량 상한 ≈ 100건/초. 90만 건이면 드레인에 약 9,000초(2.5시간)가 걸린다.
+- `payrecon.outbox.batch-size=500`, `poll-interval-ms=200`, `@Scheduled(fixedDelay=...)` → 한 주기 = 배치 처리 + 200ms
+- `KafkaEventPublisher.publishAll` 은 배치의 `send()` 를 **비동기로 연속해서 걸고**, 돌아온 `CompletableFuture` 를
+  **전체 타임아웃 5초 하나**로 기다린다. 폴러는 발행이 끝난 뒤 **성공분만** `UPDATE ... WHERE id IN (...)` 한 번으로
+  `PUBLISHED` 로 바꾼다(`OutboxPublisher.publishBatch`). 왕복은 배치당 3회(조회·발행·갱신)이고 건수와 무관하다.
+- 따라서 [예상] 발행 처리량 상한 ≈ `500 ÷ (0.2초 + 배치 처리 시간)`. 배치 처리가 50ms 면 **약 2,000건/초**,
+  즉시 끝나면 최대 **2,500건/초**. 30,000건 드레인은 [예상] 약 12~15초.
 
-이 값은 설정으로 바꿀 수 있다(`payrecon.outbox.batch-size`, `poll-interval-ms`). 3만/s 실험에서
-`OUTBOX_TIMEOUT`(기본 900초) 안에 드레인이 끝나지 않는 것은 **버그가 아니라 이 상한의 결과**이고,
-그때 2번 검사(전량 발행)가 FAIL 로 남는다. 정합성만 보려면 `RATE` 를 낮추거나 두 설정을 올려서 돌린다.
+**개선 전후 비교** (같은 조건 `PROFILE=flat`, 1,000/s × 30초 = 30,000건):
+
+| | 개선 전 | 개선 후 |
+| --- | --- | --- |
+| 배치 크기 / 폴링 주기 | 100 / 1000ms | **500 / 200ms** |
+| 발행 방식 | 이벤트마다 `send().get(5s)` 순차 | 배치 비동기 + 전체 타임아웃 1회 |
+| 상태 갱신 | 이벤트마다 `save()` 1회 | 성공분 `UPDATE` 1회 + 실패분만 `saveAll` |
+| 발행 상한 [예상] | 100건/초 | **2,000~2,500건/초** |
+| 30,000건 드레인 [예상] | 약 300초 | **약 12~15초** |
+
+두 값 모두 **설정에서 계산한 상한**이지 측정값이 아니다. 실제 드레인은 브로커·DB·배치 처리 시간에 좌우되므로
+`run.log` 의 `드레인 완료: Ns` 로 확인해야 하고, 그 확인이 4-5절 실측 표의 `[측정]` 칸이다.
+
+지키는 것: **발행 전 상태 변경 금지**(발행 성공 → 그 뒤 PUBLISHED. 순서를 뒤집으면 발행 전에 표시된 이벤트가
+폴링에서 사라져 유실), **파티션 키 유지**(`aggregateId` = 주문번호, 같은 키 → 같은 파티션 → 순서 유지),
+실패분은 `attempt_count`·`last_error` 를 남기고 다음 폴링에서 재시도(한도 넘으면 `DEAD`).
+폴러가 겹치는 문제는 인스턴스 안에서는 실행 플래그로 막지만, **인스턴스가 2개 이상이면 같은 이벤트가 두 번 발행될 수
+있다**(at-least-once, 소비자 멱등으로 흡수 — 8절의 알려진 한계와 같은 성격).
+
+이 값들은 설정으로 바꿀 수 있다(`payrecon.outbox.batch-size`, `poll-interval-ms`). 4-5절의 flat 실행에서
+`OUTBOX_TIMEOUT`(기본 900초) 안에 드레인이 끝나지 않으면 상한을 다시 계산해 본다.
 
 ### 4-3. 디스크·시간 [예상]
 
@@ -218,8 +238,8 @@ PY
 
 | 축 | 위치 | 기본값 | 확인할 것 |
 | --- | --- | --- | --- |
-| 아웃박스 배치 크기 | `payrecon.outbox.batch-size` | 100 | 드레인 시간, 발행 중 DB 부하 |
-| 아웃박스 폴링 주기 | `payrecon.outbox.poll-interval-ms` | 1000 | 발행 지연(주문 커밋 → Kafka) |
+| 아웃박스 배치 크기 | `payrecon.outbox.batch-size` | 500 | 드레인 시간, 발행 중 DB 부하 |
+| 아웃박스 폴링 주기 | `payrecon.outbox.poll-interval-ms` | 200 | 발행 지연(주문 커밋 → Kafka) |
 | DB 커넥션 풀 | `spring.datasource.hikari.maximum-pool-size` | 10 | 포화 시 p99, 커넥션 대기 |
 | Kafka 파티션 | `KAFKA_CFG_NUM_PARTITIONS` | 3 | 병렬 소비 한계(컨슈머 동시성=3 과 맞춰야 한다) |
 | 컨슈머 동시성 | `spring.kafka.listener.concurrency` | 3 | 파티션보다 크면 논다 |
