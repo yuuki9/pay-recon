@@ -92,7 +92,7 @@ harness_verify() {  # $1=neg_date $2=neg_order $3=http_201
 
 harness_print_result() {  # $1 = 제목
   local title="$1" orders outbox
-  orders="$(harness_sql -c "select count(*) from orders" | tr -d '[:space:]')"
+  orders="$(harness_sql -c "select count(*) from orders" 2>/dev/null | tr -d '[:space:]' || echo unknown)"
   outbox="$(harness_outbox_state)"
   log "──────── $title 요약 ────────"
   log "결과 디렉터리 : $HARNESS_OUT"

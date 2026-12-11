@@ -167,7 +167,7 @@ scripts/spike-run.sh --profile flat       # 도착률 30,000/s × 30초 + 정합
 scripts/failure-injection.sh              # 부하 중 소비자 장애 주입 + 정합성 검증
 ```
 
-프로파일(`flat`/`baseline`/`spike`/`soak`), 결과 읽는 법, 정합성 불변식 15개, 그리고 **이 하네스가 검증하지 않는 것**은
+프로파일(`flat`/`baseline`/`spike`/`soak`), 결과 읽는 법, 정합성 불변식 21개(대조군 포함), 그리고 **이 하네스가 검증하지 않는 것**은
 [부하 테스트와 정합성 하네스](docs/load-test.md)에 정리했다. 아직 실행한 측정 결과는 없다.
 
 ## 7. 검증 계획

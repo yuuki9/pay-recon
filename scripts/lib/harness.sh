@@ -167,7 +167,7 @@ harness_drain_outbox() {  # $1=타임아웃(초)
   local timeout="${1:-900}" start=$SECONDS pending i=0
   log "아웃박스 드레인 대기(최대 ${timeout}s): status='PENDING' 이 0이 될 때까지"
   while (( SECONDS - start < timeout )); do
-    pending="$(harness_sql -c "select count(*) from outbox_event where status = 'PENDING'" | tr -d '[:space:]')"
+    pending="$(harness_sql -c "select count(*) from outbox_event where status = 'PENDING'" 2>/dev/null | tr -d '[:space:]' || true)"
     if [[ -z "$pending" ]]; then
       warn "PENDING 조회 실패 — 5초 뒤 다시 시도"
       sleep 5
@@ -183,7 +183,7 @@ harness_drain_outbox() {  # $1=타임아웃(초)
     i=$((i + 1))
     sleep 5
   done
-  warn "드레인 타임아웃(${timeout}s). 남은 상태: $(harness_outbox_state)"
+  warn "드레인 타임아웃(${timeout}s). 남은 상태: $(harness_outbox_state 2>/dev/null || echo unknown)"
   return 1
 }
 
